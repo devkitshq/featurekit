@@ -2,11 +2,11 @@
  * The audit log.
  *
  * Who changed what, when, and what it looked like before. The verify button is
- * owner-only because the answer — "somebody edited the audit log" — is itself
+ * admin-only because the answer — "somebody edited the audit log" — is itself
  * sensitive, and because checking walks the project's whole history.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { A } from "../lib/api";
 import { useAction, useResource } from "../lib/hooks";
@@ -35,7 +35,15 @@ export function AuditPage() {
     { enabled: project !== "" },
   );
 
+  const [result, setResult] = useState<{ ok: boolean; checked: number } | null>(null);
   const verify = useAction(async () => A.verifyAudit(project));
+
+  useEffect(() => setResult(null), [project]);
+
+  async function check() {
+    setResult(null);
+    setResult(await verify.run());
+  }
   const entries = audit.data?.entries ?? [];
 
   return (
@@ -44,9 +52,9 @@ export function AuditPage() {
       description={`Complete history of configuration changes in ${project}`}
       actions={
         can("admin") ? (
-          <Button variant="secondary" size="sm" loading={verify.busy} onClick={() => void verify.run()}>
+          <Button variant="secondary" size="sm" loading={verify.busy} onClick={() => void check()}>
             <ShieldCheck className="size-3.5" />
-            Verify audit chain
+            Check audit log
           </Button>
         ) : undefined
       }
@@ -61,13 +69,14 @@ export function AuditPage() {
       </div>
 
       {verify.error !== null ? <ErrorNote>{verify.error.message}</ErrorNote> : null}
+      {result !== null ? <VerifyResult {...result} /> : null}
 
       {audit.loading ? (
         <Spinner />
       ) : entries.length === 0 ? (
         <EmptyState
           title="No audit entries recorded yet"
-          body="All flag updates, schedule triggers, and administrative actions will be logged here with cryptographic verification."
+          body="All flag updates, schedule triggers, and administrative actions will be logged here."
         />
       ) : (
         <Card>
@@ -137,10 +146,10 @@ function Diff({ title, value }: { title: string; value: unknown }) {
 }
 
 /** Rendered by the verify action, above the list, when it has run. */
-export function VerifyResult({ ok, checked }: { ok: boolean; checked: number }) {
+function VerifyResult({ ok, checked }: { ok: boolean; checked: number }) {
   return ok ? (
-    <InfoNote>Audit chain verified: cryptographic signatures intact across {checked} entries.</InfoNote>
+    <InfoNote>No mismatches found in {checked} entries.</InfoNote>
   ) : (
-    <ErrorNote>Audit chain verification failed: log inconsistency or tampering detected.</ErrorNote>
+    <ErrorNote>An entry does not match its stored hash. {checked} entries before it matched.</ErrorNote>
   );
 }

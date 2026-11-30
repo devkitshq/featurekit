@@ -354,6 +354,9 @@ describe.skipIf(reason !== null)("governance", () => {
     const result = await verifyAuditChain(db, projectId);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.checked).toBeGreaterThan(2);
+
+    // A page smaller than the log must still reach the end of it.
+    expect(await verifyAuditChain(db, projectId, 2)).toEqual(result);
   }, 60_000);
 
   it("detects an edited audit row", async () => {
@@ -382,6 +385,22 @@ describe.skipIf(reason !== null)("governance", () => {
       .update(auditLog)
       .set({ action: "flag.updated" })
       .where(eq(auditLog.id, row!.id));
+  }, 60_000);
+
+  it("detects an edit past the first page", async () => {
+    const rows = await db
+      .select({ id: auditLog.id, action: auditLog.action })
+      .from(auditLog)
+      .where(eq(auditLog.projectId, projectId))
+      .orderBy(auditLog.seq);
+    const last = rows.at(-1)!;
+    await db.update(auditLog).set({ action: "flag.edited" }).where(eq(auditLog.id, last.id));
+
+    const result = await verifyAuditChain(db, projectId, 1);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.brokenAt).toBe(last.id);
+
+    await db.update(auditLog).set({ action: last.action }).where(eq(auditLog.id, last.id));
   }, 60_000);
 
   it("detects a deleted audit row", async () => {

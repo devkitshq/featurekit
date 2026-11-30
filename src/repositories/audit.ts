@@ -4,12 +4,12 @@
  * Each row holds the full before and after, not a field list: "restore this
  * flag to exactly how it was at 14:02" is what you need during an incident, and
  * it makes `revert` a replay rather than a reconstruction. Rows are hash-chained,
- * so an edited or deleted row breaks `verifyAuditChain`.
+ * so `verifyAuditChain` catches an edited row or one removed from the middle.
  */
 
 import type { FlagConfig } from "./flag-config.js";
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, sql, or, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql, or, isNull } from "drizzle-orm";
 import type { Database } from "../db/client.js";
 import { auditLog, members } from "../db/schema.js";
 import { type Principal, actorOf } from "../auth/principal.js";
@@ -141,64 +141,81 @@ export async function writeAudit(db: Database, input: AuditInput): Promise<strin
  *
  * A break means a row was edited, deleted, or inserted out of band. It does not
  * say which — only where the chain stops verifying, which is where to look.
+ *
+ * Reads in pages of `pageSize`, so a long history is checked to the end without
+ * loading it all at once. It cannot see a changed `created_at`, rows removed
+ * from either end, or a chain recomputed by somebody with UPDATE.
  */
 export async function verifyAuditChain(
   db: Database,
   projectId: string,
-  limit = 10_000,
+  pageSize = 10_000,
 ): Promise<{ ok: true; checked: number } | { ok: false; checked: number; brokenAt: string }> {
-  const rows = await db
-    .select({
-      id: auditLog.id,
-      environmentId: auditLog.environmentId,
-      actorId: auditLog.actorId,
-      actorKind: auditLog.actorKind,
-      action: auditLog.action,
-      entityType: auditLog.entityType,
-      entityId: auditLog.entityId,
-      entityKey: auditLog.entityKey,
-      diff: auditLog.diff,
-      comment: auditLog.comment,
-      prevHash: auditLog.prevHash,
-      entryHash: auditLog.entryHash,
-    })
-    .from(auditLog)
-    .where(eq(auditLog.projectId, projectId))
-    .orderBy(asc(auditLog.seq))
-    .limit(limit);
-
   let expectedPrev: string | null = null;
   let checked = 0;
+  let after: number | null = null;
 
-  for (const row of rows) {
-    // Rows written before the chain existed carry no hashes. Skipping them is
-    // deliberate: refusing to verify anything because history predates the
-    // feature would make the tool useless on every real deployment.
-    if (row.entryHash === null) continue;
+  for (;;) {
+    const rows = await db
+      .select({
+        id: auditLog.id,
+        seq: auditLog.seq,
+        environmentId: auditLog.environmentId,
+        actorId: auditLog.actorId,
+        actorKind: auditLog.actorKind,
+        action: auditLog.action,
+        entityType: auditLog.entityType,
+        entityId: auditLog.entityId,
+        entityKey: auditLog.entityKey,
+        diff: auditLog.diff,
+        comment: auditLog.comment,
+        prevHash: auditLog.prevHash,
+        entryHash: auditLog.entryHash,
+      })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.projectId, projectId),
+          after === null ? undefined : gt(auditLog.seq, after),
+        ),
+      )
+      .orderBy(asc(auditLog.seq))
+      .limit(pageSize);
 
-    const recomputed = auditEntryHash({
-      prevHash: row.prevHash,
-      projectId,
-      environmentId: row.environmentId,
-      actorId: row.actorId,
-      actorKind: row.actorKind,
-      action: row.action,
-      entityType: row.entityType,
-      entityId: row.entityId,
-      entityKey: row.entityKey,
-      diff: row.diff,
-      comment: row.comment,
-    });
+    for (const row of rows) {
+      // Rows written before the chain existed carry no hashes. Skipping them is
+      // deliberate: refusing to verify anything because history predates the
+      // feature would make the tool useless on every real deployment.
+      if (row.entryHash === null) continue;
 
-    if (recomputed !== row.entryHash) return { ok: false, checked, brokenAt: row.id };
-    if (expectedPrev !== null && row.prevHash !== expectedPrev) {
-      // The content is intact but the link is not: a row was removed from the
-      // middle, or one was inserted.
-      return { ok: false, checked, brokenAt: row.id };
+      const recomputed = auditEntryHash({
+        prevHash: row.prevHash,
+        projectId,
+        environmentId: row.environmentId,
+        actorId: row.actorId,
+        actorKind: row.actorKind,
+        action: row.action,
+        entityType: row.entityType,
+        entityId: row.entityId,
+        entityKey: row.entityKey,
+        diff: row.diff,
+        comment: row.comment,
+      });
+
+      if (recomputed !== row.entryHash) return { ok: false, checked, brokenAt: row.id };
+      if (expectedPrev !== null && row.prevHash !== expectedPrev) {
+        // The content is intact but the link is not: a row was removed from the
+        // middle, or one was inserted.
+        return { ok: false, checked, brokenAt: row.id };
+      }
+
+      expectedPrev = row.entryHash;
+      checked++;
     }
 
-    expectedPrev = row.entryHash;
-    checked++;
+    const last = rows.at(-1);
+    if (last === undefined || rows.length < pageSize) break;
+    after = last.seq;
   }
 
   return { ok: true, checked };
