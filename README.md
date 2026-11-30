@@ -27,7 +27,7 @@ That check is synchronous and in memory, with no network call. Behind it: rules 
 - **Checks cost nothing.** The server SDK holds the compiled ruleset. A plain check is ~60ns, a hashed percentage rollout ~0.5µs. [Benchmarks →](docs/evaluation/benchmarks.md)
 - **Browsers never see your rules.** Clients get evaluated values for one context, never the rules, segments or rollout percentages. Signed contexts in production, so nobody reads flags for an identity they can't prove.
 - **Survives outages.** The SDK serves its persisted snapshot, then its last good one, then your default. The kill switch needs no version and propagates immediately.
-- **Changes are governed.** Scheduled changes, change requests with approval, dry runs against real contexts, revert to any audited state, and a hash-chained audit log you can verify.
+- **Changes are governed.** Scheduled changes, change requests with approval, dry runs against real contexts, revert to any audited state, and an audit log.
 - **Flags live in git.** Definitions come from a file in your repo. On/off and targeting stay with whoever is on call, so a deploy never reverts a 3am toggle.
 
 ## Quickstart
@@ -92,9 +92,8 @@ For production (`databaseUrl`, secure mode, CORS, migrations as a deploy step, d
 | Storage               | Postgres                       | Postgres                        | Postgres                        |
 | Control plane         | A class in your Node process   | Separate service                | Separate service (Python)       |
 | Change requests       | Included                       | Enterprise edition              | Paid plans                      |
-| Tamper-evident audit  | Hash chain you can verify      | Event log                       | Audit log on paid plans         |
 | Framework SDKs        | One client, 20-line adapters   | Per-framework packages          | Per-framework packages          |
-| License               | MIT, no paid edition           | Apache 2.0 core, commercial enterprise | BSD-3 core, commercial enterprise |
+| License               | MIT, no paid edition           | AGPL-3.0 core, commercial enterprise | BSD-3 core, commercial enterprise |
 
 **LaunchDarkly** is hosted SaaS and the most complete option, with experimentation and a long list of SDKs, billed by seats and usage. featurekit costs whatever your Postgres costs.
 
